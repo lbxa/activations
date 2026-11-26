@@ -1,0 +1,61 @@
+# Local agent configuration and macOS metadata
+/.agents/
+/.codex/
+.DS_Store
+
+# Local environment and credentials
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+.envrc
+.aws/
+.docker/
+.ssh/
+.modal.toml
+.netrc
+.git-credentials
+.pypirc
+credentials.json
+secrets.json
+*.key
+*.pem
+*.p12
+*.pfx
+
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Ruff cache
+.ruff_cache/
+
+# Jupyter checkpoints
+.ipynb_checkpoints/
+
+# LaTeX intermediate files
+*.aux
+*.bbl
+*.bcf
+*.blg
+*.fdb_latexmk
+*.fls
+*.lof
+*.log
+*.lot
+*.nav
+*.out
+*.run.xml
+*.snm
+*.synctex.gz
+*.toc
+*.vrb
+*.xdv
