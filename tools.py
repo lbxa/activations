@@ -210,9 +210,12 @@ def dormant_masks(
 @torch.no_grad()
 def evaluate_accuracy(model: nn.Module, loader: Iterable[tuple[Tensor, ...]]) -> float:
     model.eval()
+    parameter = next(model.parameters(), None)
+    device = parameter.device if parameter is not None else None
     correct = 0
     samples = 0
     for images, labels in loader:
+        images, labels = images.to(device=device), labels.to(device=device)
         correct += (model(images).argmax(dim=1) == labels).sum().item()
         samples += labels.size(0)
     return correct / samples
