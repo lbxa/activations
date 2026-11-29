@@ -5,9 +5,12 @@ Pass explicit colors from COLORS to keep series identities stable across plots.
 """
 
 from pathlib import Path
+from typing import cast
 
 import matplotlib as mpl
 from cycler import cycler
+from matplotlib.figure import Figure
+from matplotlib.typing import RcKeyType
 
 COLORS = {
     "teal": "#167D8D",
@@ -30,7 +33,7 @@ ACTIVATION_COLORS = dict(
     )
 )
 
-STYLE = {
+STYLE: dict[RcKeyType, object] = {
     "figure.facecolor": BACKGROUND,
     "axes.facecolor": BACKGROUND,
     "savefig.facecolor": BACKGROUND,
@@ -103,16 +106,18 @@ STYLE = {
 }
 
 
-def apply_style(**overrides):
+def apply_style(**overrides: object) -> None:
     """Apply to new figures; override selected rcParams with keyword arguments.
 
     Example: apply_style(**{"font.size": 12, "lines.linewidth": 2.5})
     For temporary styling, use `with mpl.rc_context(STYLE): ...` instead.
     """
-    mpl.rcParams.update({**STYLE, **overrides})
+    # Matplotlib validates dynamically supplied rc parameter names on assignment.
+    parameters = STYLE | cast(dict[RcKeyType, object], overrides)
+    mpl.rcParams.update(parameters)
 
 
-def save_figure(fig, name, directory="figures"):
+def save_figure(fig: Figure, name: str, directory: str | Path = "figures") -> None:
     """Export a vector PDF and a 300 dpi PNG at the figure's authored size."""
     destination = Path(directory)
     destination.mkdir(parents=True, exist_ok=True)

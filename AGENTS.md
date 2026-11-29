@@ -11,8 +11,11 @@
 - `uv sync --dev` installs the experiment and development dependencies.
 - `uv run jupyter notebook activations.ipynb` opens the experiment. Run the cells in order because later analyses use earlier training results. A fresh run may need to download Fashion-MNIST, and the TikZ diagram cell requires a working LaTeX installation.
 - `uv run ruff check .` lints Python files and notebooks. Use `uv run ruff check . --fix` to apply automatic lint fixes, then review the diff.
+- `uv run ty check` checks types in the Python files and notebook.
 
 ## Coding Style
+
+Keep experiment logic, data preparation, metric calculations, and experiment types in the Jupyter notebook beside their results so they can be inspected and diagnosed inline. Use `analysis.py` only for plotting helpers that take prepared results.
 
 Use four-space indentation, `snake_case` for Python functions and variables, and uppercase names for constants. Keep explanations, methodology, and conclusions in notebook Markdown cells. Reuse the shared plotting style and `save_figure` helper, and give new figures descriptive kebab-case names such as `gradient-propagation`.
 
@@ -22,7 +25,7 @@ Keep figure text to what readers need to read the graphic, such as axis labels, 
 
 ## Validation
 
-The project has no configured automated test suite or coverage threshold. Run Ruff, then rerun the changed notebook cells and their prerequisites. For changes to experiment setup or training, restart the kernel and run the notebook from the top. For plot changes, inspect both exported formats and check that labels remain readable at the authored size.
+The project has no configured automated test suite or coverage threshold. Run Ruff and ty, then rerun the changed notebook cells and their prerequisites. For changes to experiment setup or training, restart the kernel and run the notebook from the top. For plot changes, inspect both exported formats and check that labels remain readable at the authored size.
 
 ## Commits and Pull Requests
 
