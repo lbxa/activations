@@ -26,7 +26,7 @@ INK = "#242B2A"
 MUTED = "#686F6A"
 GRID = "#DEDCD3"
 
-ACTIVATION_COLORS = dict(
+ACTIVATION_COLORS: dict[str, str] = dict(
     zip(
         ("ReLU", "Leaky ReLU", "tanh", "GELU", "SiLU", "Sigmoid"),
         PALETTE,
@@ -68,16 +68,10 @@ STYLE: dict[RcKeyType, object] = {
     "axes.spines.left": True,
     "axes.spines.bottom": True,
     "axes.axisbelow": True,
-    "axes.grid": True,
-    "axes.grid.axis": "y",
-    "axes.grid.which": "major",
+    "axes.grid": False,
     "axes.unicode_minus": True,
     "axes.xmargin": 0.03,
     "axes.ymargin": 0.08,
-    "grid.color": GRID,
-    "grid.linewidth": 0.7,
-    "grid.alpha": 0.8,
-    "grid.linestyle": "-",
     "xtick.color": INK,
     "ytick.color": INK,
     "xtick.labelsize": 9,

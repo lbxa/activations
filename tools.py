@@ -1,16 +1,25 @@
 """Training and analysis helpers for the activation experiment."""
 
-from collections.abc import Callable, Iterable
-from typing import TypedDict
+import json
+import sqlite3
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import closing
+from hashlib import sha256
+from math import sqrt
+from pathlib import Path
+from typing import NotRequired, TypedDict
 
 import numpy as np
 import torch
+import wandb
 from IPython.display import HTML, display
 from matplotlib.axes import Axes
 from numpy.typing import NDArray
 from pandas.io.formats.style import Styler
 from torch import Tensor, nn
 from torch.utils.hooks import RemovableHandle
+
+from cka import LinearCKA
 
 
 class SaturationLayer(TypedDict):
@@ -45,11 +54,164 @@ class TrainingRun(TypedDict):
     saturation_history: list[dict[str, SaturationLayer]]
     gradient_norms: dict[str, list[float]]
     rank_history: RankHistory
+    probe_gradient_rms: NotRequired[dict[int, list[float]]]
 
 
 class Run(TrainingRun):
     final_train_accuracy: float
     final_test_accuracy: float
+
+
+def start_wandb_run(
+    name: str, experiment_version: str, config: Mapping[str, object],
+) -> wandb.Run:
+    """Use the same W&B run when a worker retries a seeded configuration."""
+    config = {**config, "experiment_version": experiment_version}
+    run_id = sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:24]
+    return wandb.init(
+        entity="lbxa-i",
+        project="activations",
+        id=run_id,
+        resume="allow",
+        name=name,
+        group=experiment_version,
+        job_type="train",
+        config=config,
+    )
+
+
+def log_wandb_epoch(
+    run: wandb.Run | None,
+    epoch: int,
+    metrics: dict[str, float],
+    ranks: dict[str, RankMeasurement],
+    probe_gradients: list[float] | None,
+) -> None:
+    if run is None or epoch < run.starting_step:
+        return
+    history = {"epoch": epoch, **metrics}
+    for layer, rank in ranks.items():
+        history[f"activation_variance/{layer}"] = rank["mean_variance"]
+        history[f"effective_rank/{layer}"] = rank["effective_rank"]
+    for i, rms in enumerate(probe_gradients or (), start=1):
+        history[f"preactivation_gradient_rms/Hidden {i}"] = rms
+    run.log(history, step=epoch, commit=True)
+
+
+def log_wandb_checkpoint(run: wandb.Run, result: Run, checkpoint: Path) -> None:
+    run.summary.update({
+        "initial_val_accuracy": result["initial_val_accuracy"],
+        "final_train_accuracy": result["final_train_accuracy"],
+        "final_val_accuracy": result["val_accuracies"][-1],
+        "final_test_accuracy": result["final_test_accuracy"],
+        "time_to_target_seconds": result["time_to_target"],
+    })
+    artifact = wandb.Artifact(f"checkpoint-{run.id}", type="model")
+    artifact.add_file(str(checkpoint), name=checkpoint.name)
+    logged = run.log_artifact(artifact)
+    if not run.offline:
+        logged.wait()
+
+
+class DepthResult(TypedDict):
+    activation: str
+    width: int
+    depth: int
+    initialization: str
+    seed: int
+    train_losses: list[float]
+    train_accuracies: list[float]
+    val_accuracies: list[float]
+    gradient_rms: list[list[float]]
+    variance: list[list[float]]
+    effective_rank: list[list[float]]
+    final_cka: list[list[float | None]]
+    dormancy: list[list[float]]
+    saturation: list[list[float]]
+
+
+type Job = tuple[str, int, int, str, int]
+
+
+def read_sweep_records(store: sqlite3.Connection) -> dict[Job, DepthResult]:
+    return {tuple(json.loads(job)): json.loads(result)
+            for job, result in store.execute("SELECT job, result FROM runs")}
+
+
+def depth_16_jobs(
+    records: dict[Job, DepthResult], *, names: Sequence[str], widths: Sequence[int], seeds: Sequence[int],
+) -> list[Job]:
+    regimes = [(name, "default") for name in names] + [("ReLU", "he"), ("Leaky ReLU", "he")]
+    reliable = {name for name, init in regimes if all(
+        sum(records[name, width, 10, init, seed]["val_accuracies"][-1] >= 0.5 for seed in seeds) >= 4
+        for width in widths
+    )}
+    if len(reliable) < 3:
+        return []
+    return [(name, width, 16, "default", seed) for name in names for width in widths for seed in seeds]
+
+
+def latest_complete_sweep(
+    databases: Iterable[Path], required: list[Job],
+    follow_up: Callable[[dict[Job, DepthResult]], list[Job]], epochs: int,
+) -> tuple[Path, dict[Job, DepthResult], list[Job]]:
+    """Pick one result snapshot, ordered by the last write to each sweep database."""
+    for path in sorted(databases, key=lambda p: (p.stat().st_mtime_ns, p.name), reverse=True):
+        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as store:
+            if not store.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runs'").fetchone():
+                continue
+            records = read_sweep_records(store)
+        complete = {job for job, run in records.items() if len(run["val_accuracies"]) == epochs}
+        if complete.issuperset(required):
+            extension = follow_up(records)
+            if complete.issuperset(extension):
+                return path, {job: records[job] for job in required + extension}, extension
+    raise ValueError("No completed sweep matches this dataset, job list, and training budget.")
+
+
+def depth_result(
+    run: Run,
+    activation: str,
+    width: int,
+    depth: int,
+    initialization: str,
+) -> DepthResult:
+    if "probe_gradient_rms" not in run:
+        raise ValueError("This run predates the labeled gradient probe.")
+    outputs = run["activation_distributions"]
+    probe_size = len(next(iter(outputs.values())))
+    ranks = [run["rank_history"][epoch, probe_size] for epoch in (0, 1)]
+    similarities = LinearCKA.layer_cka(outputs, probe_size)
+    return {
+        "activation": activation,
+        "width": width,
+        "depth": depth,
+        "initialization": initialization,
+        "seed": run["seed"],
+        "train_losses": run["train_losses"],
+        "train_accuracies": run["train_accuracies"],
+        "val_accuracies": run["val_accuracies"],
+        "gradient_rms": [run["probe_gradient_rms"][epoch] for epoch in (0, 1)],
+        "variance": [
+            [snapshot[layer]["mean_variance"] for layer in outputs]
+            for snapshot in ranks
+        ],
+        "effective_rank": [
+            [snapshot[layer]["effective_rank"] for layer in outputs]
+            for snapshot in ranks
+        ],
+        "final_cka": [
+            [float(x) if np.isfinite(x) else None for x in row] for row in similarities
+        ],
+        "dormancy": [
+            [snapshot[layer] for layer in outputs]
+            for snapshot in run["dormancy_history"]
+        ],
+        "saturation": [
+            [snapshot[layer]["layer_ratio"] for layer in outputs]
+            for snapshot in run["saturation_history"]
+        ],
+    }
 
 
 type RunsByConfig = dict[tuple[str, int], list[Run]]
@@ -77,6 +239,42 @@ class DeepFeedForwardNetwork(nn.Module):
 
     def forward(self, x: Tensor) -> Tensor:
         return self.network(x)
+
+
+@torch.no_grad()
+def apply_he_initialization(model: DeepFeedForwardNetwork) -> None:
+    """Pair the He and default draws by changing only the hidden weight scale."""
+    hidden = list(model.network.children())[:-1]
+    for linear, activation in zip(hidden[::2], hidden[1::2], strict=True):
+        if isinstance(activation, nn.LeakyReLU):
+            gain = nn.init.calculate_gain("leaky_relu", activation.negative_slope)
+        elif isinstance(activation, nn.ReLU):
+            gain = nn.init.calculate_gain("relu")
+        else:
+            raise TypeError("The He comparison is defined for rectifiers.")
+        assert isinstance(linear, nn.Linear)
+        # Linear samples U(±1/sqrt(fan_in)). He uniform uses gain * sqrt(3/fan_in).
+        linear.weight.mul_(sqrt(3) * gain)
+
+
+@torch.enable_grad()
+def probe_gradient_rms(
+    model: DeepFeedForwardNetwork,
+    images: Tensor,
+    labels: Tensor,
+) -> list[float]:
+    """RMS of d(mean probe cross-entropy)/dz, over examples and units of each layer."""
+    device = next(model.parameters()).device
+    x = images.to(device)
+    preactivations = []
+    hidden = list(model.network.children())[:-1]
+    for linear, activation in zip(hidden[::2], hidden[1::2], strict=True):
+        z = linear(x)
+        preactivations.append(z)
+        x = activation(z)
+    loss = nn.functional.cross_entropy(model.network[-1](x), labels.to(device))
+    gradients = torch.autograd.grad(loss, preactivations)
+    return [gradient.double().square().mean().sqrt().item() for gradient in gradients]
 
 
 def saturation_mask(activation: nn.Module, z: Tensor) -> Tensor:

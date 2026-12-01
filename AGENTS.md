@@ -21,6 +21,8 @@ Use four-space indentation, `snake_case` for Python functions and variables, and
 
 ## Figure Presentation
 
+Keep axis gridlines off in every plot, including on logarithmic axes.
+
 Keep figure text to what readers need to read the graphic, such as axis labels, units, and essential keys. Put optional subtitles, explanatory text, and interpretation in the caption or surrounding prose.
 
 ## Validation
